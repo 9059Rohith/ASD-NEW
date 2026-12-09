@@ -11,8 +11,8 @@ android {
         applicationId = "com.team96.speakeasy"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 20
+        versionName = "2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -21,15 +21,27 @@ android {
 
     }
 
+    signingConfigs {
+        if (!System.getenv("VM_PASS").isNullOrEmpty()) {
+            create("garden") {
+                storeFile = file(System.getenv("VM_STORE"))
+                storePassword = System.getenv("VM_PASS")
+                keyAlias = "garden"
+                keyPassword = System.getenv("VM_PASS")
+            }
+        }
+    }
     buildTypes {
         debug {
-            val backendUrl = (project.findProperty("backendUrl") as String?)
+            applicationIdSuffix = ".debug"
+            val backendUrl = (project.findProperty("debugBackendUrl") as String?)
                 ?: "http://10.0.2.2:8000/"
             buildConfigField("String", "BASE_URL", "\"$backendUrl\"")
         }
         release {
+            signingConfig = signingConfigs.findByName("garden")
             val backendUrl = (project.findProperty("backendUrl") as String?)
-                ?: "https://asd-new-1.onrender.com/"
+                ?: "https://ajeya95-researchcopilot.hf.space/"
             require(backendUrl.startsWith("https://")) { "Release backendUrl must use HTTPS" }
             buildConfigField("String", "BASE_URL", "\"$backendUrl\"")
             isMinifyEnabled = true

@@ -1,74 +1,35 @@
 package com.team96.speakeasy.ui.navigation
 
-import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavType
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.rememberNavController
-import androidx.navigation.navArgument
-import com.team96.speakeasy.ui.screens.CandleGameScreen
-import com.team96.speakeasy.ui.screens.HomeScreen
-import com.team96.speakeasy.ui.screens.LessonsScreen
-import com.team96.speakeasy.ui.screens.LoginScreen
-import com.team96.speakeasy.ui.screens.OnboardingScreen
-import com.team96.speakeasy.ui.screens.PracticeScreen
-import com.team96.speakeasy.ui.screens.ProfileScreen
-import com.team96.speakeasy.ui.screens.ProgressScreen
-import com.team96.speakeasy.ui.screens.RegisterScreen
-import com.team96.speakeasy.ui.screens.RewardsScreen
-import com.team96.speakeasy.ui.screens.SplashScreen
+import androidx.navigation.compose.*
+import com.team96.speakeasy.ui.screens.*
 import com.team96.speakeasy.viewmodel.AppViewModel
-import com.team96.speakeasy.viewmodel.AuthViewModel
 
-object Routes {
-    const val SPLASH = "splash"
-    const val ONBOARDING = "onboarding"
-    const val LOGIN = "login"
-    const val REGISTER = "register"
-    const val HOME = "home"
-    const val LESSONS = "lessons"
-    const val PRACTICE = "practice"
-    const val CANDLE = "candle"
-    const val PROGRESS = "progress"
-    const val REWARDS = "rewards"
-    const val PROFILE = "profile"
-}
-
-@Composable
-fun AppNavGraph() {
-    val nav = rememberNavController()
-    val authVm: AuthViewModel = viewModel()
-    val appVm: AppViewModel = viewModel()
-
-    NavHost(
-        navController = nav,
-        startDestination = Routes.SPLASH,
-        enterTransition = { slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.Left, tween(380)) + fadeIn(tween(380)) },
-        exitTransition = { fadeOut(tween(250)) },
-        popEnterTransition = { fadeIn(tween(300)) },
-        popExitTransition = { slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.Right, tween(380)) + fadeOut(tween(380)) },
-    ) {
-        composable(Routes.SPLASH) { SplashScreen(nav) }
-        composable(Routes.ONBOARDING) { OnboardingScreen(nav) }
-        composable(Routes.LOGIN) { LoginScreen(nav, authVm) }
-        composable(Routes.REGISTER) { RegisterScreen(nav, authVm) }
-        composable(Routes.HOME) { HomeScreen(nav, appVm) }
-        composable(Routes.LESSONS) { LessonsScreen(nav, appVm) }
-        composable(
-            "${Routes.PRACTICE}/{lessonId}",
-            arguments = listOf(navArgument("lessonId") { type = NavType.IntType })
-        ) { entry ->
-            val id = entry.arguments?.getInt("lessonId") ?: 1
-            PracticeScreen(nav, appVm, id)
+@Composable fun AppNavGraph() {
+    val vm:AppViewModel=viewModel()
+    if(!vm.ready){SplashScreen();return}
+    val nav=rememberNavController()
+    val start=remember { if(vm.user!=null)"home" else "welcome" }
+    val ms=if(vm.reduced)0 else 160
+    CompositionLocalProvider(LocalGarden provides vm) {
+        NavHost(nav,start,enterTransition={fadeIn(tween(ms))},exitTransition={fadeOut(tween(ms))}) {
+            composable("welcome"){OnboardingScreen(nav)}
+            for(route in listOf("login","register","recover","edit")) composable(route){Account(nav,route)}
+            composable("home"){HomeScreen(nav)}
+            composable("learn"){LessonsScreen(nav)}
+            composable("library"){Library(nav)}
+            composable("practice/{id}"){ PracticeScreen(nav,it.arguments?.getString("id")?.toIntOrNull() ?: 1) }
+            for(route in listOf("picture","listen","feelings")) composable(route){Game(nav,route)}
+            composable("candle"){CandleGameScreen(nav)}
+            composable("progress"){ProgressScreen(nav)}
+            composable("rewards"){RewardsScreen(nav)}
+            composable("family"){ProfileScreen(nav)}
+            composable("settings"){Settings(nav)}
+            composable("help"){Help(nav)}
         }
-        composable(Routes.CANDLE) { CandleGameScreen(nav) }
-        composable(Routes.PROGRESS) { ProgressScreen(nav, appVm) }
-        composable(Routes.REWARDS) { RewardsScreen(nav, appVm) }
-        composable(Routes.PROFILE) { ProfileScreen(nav, authVm) }
+        LaunchedEffect(vm.expired) { if(vm.expired) nav.root("welcome") }
     }
 }

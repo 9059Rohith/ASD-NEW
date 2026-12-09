@@ -15,12 +15,12 @@ import java.util.concurrent.TimeUnit
  * BASE_URL comes from BuildConfig (see app/build.gradle.kts). It defaults to
  * 10.0.2.2 — the Android emulator's alias for the host machine's localhost
  * (where the FastAPI backend runs on port 8000). To target a physical device,
- * build with -PbackendUrl=http://<your-pc-lan-ip>:8000/ — no source edit needed.
+ * use adb reverse and -PdebugBackendUrl=http://127.0.0.1:8000/ or an HTTPS endpoint.
  */
 object Api {
     val BASE_URL: String = BackendUrl.validate(BuildConfig.BASE_URL, !BuildConfig.DEBUG)
 
-    private val moshi: Moshi = Moshi.Builder()
+    val moshi: Moshi = Moshi.Builder()
         .add(KotlinJsonAdapterFactory())
         .build()
 
@@ -32,13 +32,8 @@ object Api {
 
     private val client = OkHttpClient.Builder()
         .addInterceptor(authInterceptor)
-        .apply {
-            if (BuildConfig.DEBUG) {
-                addInterceptor(HttpLoggingInterceptor().apply {
-                    level = HttpLoggingInterceptor.Level.BASIC
-                })
-            }
-        }
+        .followRedirects(false)
+        .retryOnConnectionFailure(false)
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()

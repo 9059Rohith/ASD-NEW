@@ -7,5 +7,6 @@ class SpeakEasyApp : Application() {
     override fun onCreate() {
         super.onCreate()
         SessionManager.init(this)
+        Reminder.schedule(this,getSharedPreferences("garden",0).getBoolean("reminders",false))
     }
 }

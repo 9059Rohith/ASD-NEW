@@ -12,6 +12,9 @@ data class RegisterRequest(
     val language: String = "Tamil",
 )
 
+data class ChildEdit(val child_name:String, val child_age:Int)
+data class Weekly(val recommendation:String? = null)
+data class Message(val message:String)
 data class LoginRequest(
     val email: String,
     val password: String,
@@ -67,7 +70,7 @@ data class SpeechResult(
     @Json(name = "actual_phonemes") val actualPhonemes: List<String>? = emptyList(),
     @Json(name = "expected_phonemes") val expectedPhonemes: List<String>? = emptyList(),
     val scorable: Boolean? = false,
-    val accuracy: Double? = 0.0,
+    val accuracy: Double? = null,
     @Json(name = "phoneme_match") val phonemeMatch: Boolean? = false,
     @Json(name = "mfcc_score") val mfccScore: Double? = 0.0,
     @Json(name = "gop_score") val gopScore: Double? = 0.0,
@@ -98,12 +101,12 @@ data class SaveProgressRequest(
 data class SaveProgressResponse(
     val message: String? = null,
     @Json(name = "stars_earned") val starsEarned: Int? = 0,
-    val accuracy: Double? = 0.0,
+    val accuracy: Double? = null,
 )
 
 data class ChartPoint(
     val date: String? = null,
-    val accuracy: Double? = 0.0,
+    val accuracy: Double? = null,
     @Json(name = "lesson_id") val lessonId: Int? = null,
 )
 

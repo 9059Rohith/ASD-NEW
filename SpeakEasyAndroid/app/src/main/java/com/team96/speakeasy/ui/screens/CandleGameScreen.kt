@@ -46,7 +46,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.navigation.NavController
 import com.team96.speakeasy.audio.VoiceRecorder
 import com.team96.speakeasy.ui.components.AnimatedGradientBackground
@@ -59,8 +60,9 @@ import kotlinx.coroutines.delay
 
 @Composable
 fun CandleGameScreen(nav: NavController) {
+    val vm = LocalGarden.current
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleOwner = requireNotNull(LocalView.current.findViewTreeLifecycleOwner())
     val recorder = remember { VoiceRecorder(context) }
 
     var active by remember { mutableStateOf(false) }
@@ -102,7 +104,15 @@ fun CandleGameScreen(nav: NavController) {
     // Game loop: sample mic amplitude and shrink the flame as the child blows.
     LaunchedEffect(active) {
         if (!active) return@LaunchedEffect
+        val started = android.os.SystemClock.elapsedRealtime()
         while (active && progress < 1f) {
+            if (android.os.SystemClock.elapsedRealtime() - started > 30_000) {
+                recorder.cancel()
+                active = false
+                blowing = false
+                error = "Microphone paused. Play again when ready."
+                return@LaunchedEffect
+            }
             val amp = recorder.amplitude() / 32767f
             blowing = amp > 0.18f
             if (blowing) progress = (progress + 0.05f).coerceAtMost(1f)
@@ -113,68 +123,28 @@ fun CandleGameScreen(nav: NavController) {
             recorder.cancel()
             active = false
             won = true
+            vm.finish("Candle game")
         }
     }
 
-    AnimatedGradientBackground(GradientCalm) {
-        Column(Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Spacer(Modifier.height(34.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                BackCircle { recorder.cancel(); nav.popBackStack() }
-                Spacer(Modifier.width(14.dp))
-                Column {
-                    Text("Candle Game", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Black)
-                    Text("Take a deep breath and blow! 🌬️", color = Color.White.copy(alpha = 0.9f), fontSize = 14.sp)
-                }
-            }
-
-            Spacer(Modifier.height(24.dp))
-            // Progress bar
-            Box(
-                Modifier.fillMaxWidth().height(16.dp).clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.25f))
-            ) {
-                Box(
-                    Modifier.fillMaxWidth(progress).height(16.dp).clip(RoundedCornerShape(10.dp))
-                        .background(Brush.horizontalGradient(listOf(Sunny, Color(0xFFFF7043))))
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Text("${(progress * 100).toInt()}%", color = Color.White, fontWeight = FontWeight.Bold)
-
-            Spacer(Modifier.height(20.dp))
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                CandleArt(flame = 1f - progress, flickering = active && !blowing)
-            }
-
-            when {
-                won -> {
-                    Text("You did it! Candle's out! 🎂", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center)
-                    Spacer(Modifier.height(14.dp))
-                    BouncyButton("Play Again", listOf(Teal, Color(0xFF26C6DA))) { tryStart() }
-                }
-                active -> {
-                    Text(if (blowing) "Keep blowing! 💨" else "Blow harder into the mic!", color = Color.White, fontWeight = FontWeight.Bold)
-                }
-                else -> {
-                    BouncyButton("Start Blowing 🌬️", listOf(Sunny, Color(0xFFFFB74D))) { tryStart() }
-                }
-            }
-            error?.let {
-                Spacer(Modifier.height(10.dp))
-                Text(it, color = Color(0xFFFFF0A0), fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
-            }
-            Spacer(Modifier.height(16.dp))
+    Page(nav,"Candle game") {
+        Note("Blow gently toward the microphone. Other sounds can move the flame too. Nothing is uploaded.")
+        Meter(progress)
+        Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
+            CandleArt(1f-progress)
         }
-
-        ConfettiOverlay(play = won)
+        if(won) Celebration("The candle is out!")
+        if(active) {
+            Note(if(blowing) "The flame is moving!" else "Try a soft puff when ready.")
+            Action("Stop game"){recorder.cancel();active=false;blowing=false}
+        } else Action(if(won)"Play again" else "Start game"){tryStart()}
+        error?.let {Info(it)}
     }
 }
 
 @Composable
-private fun CandleArt(flame: Float, flickering: Boolean) {
-    val t = rememberInfiniteTransition(label = "flame")
-    val flicker by t.animateFloat(0.9f, 1.1f, infiniteRepeatable(tween(220), RepeatMode.Reverse), label = "flick")
-    val wobble = if (flickering) flicker else 1f
+private fun CandleArt(flame: Float) {
+    val wobble = 1f
 
     Canvas(Modifier.size(220.dp, 320.dp)) {
         val w = size.width

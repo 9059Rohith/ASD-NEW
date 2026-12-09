@@ -1,151 +1,134 @@
 package com.team96.speakeasy.viewmodel
 
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
-import com.team96.speakeasy.data.Api
-import com.team96.speakeasy.data.Lesson
-import com.team96.speakeasy.data.ProgressSummary
-import com.team96.speakeasy.data.SaveProgressRequest
-import com.team96.speakeasy.data.SpeechResult
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import android.app.Application
+import androidx.compose.runtime.*
+import androidx.lifecycle.*
+import com.team96.speakeasy.data.*
+import com.team96.speakeasy.Reminder
+import com.squareup.moshi.Types
+import kotlinx.coroutines.*
+import java.time.LocalDate
+import java.security.MessageDigest
+import retrofit2.HttpException
 import okhttp3.MultipartBody
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 
-data class HomeStats(
-    val stars: Int = 0,
-    val sessions: Int = 0,
-    val childName: String = "Friend",
-    val completedLessons: Int = 0,
-)
+data class Visit(val date: LocalDate, val activity: String, val attempts: Int)
 
-class AppViewModel : ViewModel() {
-
-    private val _lessons = MutableStateFlow<List<Lesson>>(emptyList())
-    val lessons: StateFlow<List<Lesson>> = _lessons
-
-    private val _summary = MutableStateFlow(ProgressSummary())
-    val summary: StateFlow<ProgressSummary> = _summary
-
-    private val _lessonsError = MutableStateFlow<String?>(null)
-    val lessonsError: StateFlow<String?> = _lessonsError
-
-    private val _loading = MutableStateFlow(false)
-    val loading: StateFlow<Boolean> = _loading
-
-    private val _stats = MutableStateFlow(HomeStats())
-    val stats: StateFlow<HomeStats> = _stats
-
-    fun loadHome() {
+class AppViewModel(private val app: Application) : AndroidViewModel(app) {
+    var user by mutableStateOf<User?>(null)
+        private set
+    var ready by mutableStateOf(false)
+    var expired by mutableStateOf(false)
+    var lessons by mutableStateOf<List<Lesson>>(emptyList())
+    var visits by mutableStateOf<List<Visit>>(emptyList())
+    var summary by mutableStateOf<ProgressSummary?>(null)
+    var recommendation by mutableStateOf<String?>(null)
+    var problem by mutableStateOf<String?>(null)
+    var syncing by mutableStateOf(false)
+    private val prefs = app.getSharedPreferences("garden",0)
+    var reduced by mutableStateOf(prefs.getBoolean("reduced",false))
+    var slow by mutableStateOf(prefs.getBoolean("slow",false))
+    var reminders by mutableStateOf(prefs.getBoolean("reminders",false))
+    var goal by mutableIntStateOf(prefs.getInt("goal",3))
+    private var job: Job? = null
+    private var owner = "guest"
+    private var bundled = emptyList<Lesson>()
+    init {
         viewModelScope.launch {
-            _loading.value = true
-            try {
-                val me = Api.service.me()
-                _stats.value = _stats.value.copy(
-                    childName = me.childName?.takeIf { it.isNotBlank() } ?: "Friend",
-                )
-            } catch (_: Exception) {
+            bundled = withContext(Dispatchers.IO) {
+                Api.moshi.adapter<List<Lesson>>(Types.newParameterizedType(List::class.java,Lesson::class.java))
+                    .fromJson(app.assets.open("lessons.json").bufferedReader().use { it.readText() })!!
             }
-            try {
-                _lessons.value = Api.service.lessons()
-                _lessonsError.value = null
-            } catch (_: Exception) {
-                _lessonsError.value = "Lessons could not be loaded. Check your connection and try again."
-            }
-            refreshStats()
-            _loading.value = false
+            switch(runCatching { SessionManager.restore() }.getOrNull())
+            ready = true
         }
     }
-
-    fun lessonById(id: Int): Lesson? = _lessons.value.firstOrNull { it.id == id }
-
-    /** Records audio result -> uploads -> saves progress. Returns SpeechResult via callback. */
-    fun evaluate(
-        file: File,
-        lesson: Lesson,
-        durationMs: Long,
-        onResult: (SpeechResult, Int) -> Unit,
-        onError: (String) -> Unit,
-    ) {
-        viewModelScope.launch {
+    fun configure() {
+        prefs.edit().putBoolean("reduced", reduced).putBoolean("slow",slow)
+            .putBoolean("reminders", reminders).putInt("goal",goal).apply()
+        Reminder.schedule(app, reminders)
+    }
+    fun switch(u: User?) {
+        job?.cancel()
+        user = u
+        summary = null
+        recommendation = null
+        problem = null
+        syncing = false
+        lessons = bundled
+        owner = u?.email?.let { MessageDigest.getInstance("SHA-256").digest(it.lowercase().toByteArray())
+            .joinToString("") { b -> "%02x".format(b) } } ?: "guest"
+        visits = prefs.getString(owner,"").orEmpty().lines().mapNotNull {
+            val parts = it.split("|")
+            if(parts.size == 3) Visit(LocalDate.parse(parts[0]),parts[1],parts[2].toInt()) else null
+        }
+        if (u != null) refresh()
+    }
+    fun finish(name:String, attempts:Int = 1) {
+        visits = (listOf(Visit(LocalDate.now(),name,attempts)) + visits).take(5000)
+        prefs.edit().putString(owner, visits.joinToString("\n") { it.date.toString() + "|" + it.activity + "|" + it.attempts }).apply()
+    }
+    fun erase() { prefs.edit().remove(owner).apply(); visits = emptyList() }
+    suspend fun logout() {
+        job?.cancelAndJoin()
+        try { withTimeoutOrNull(1600) { Api.service.logout() } }
+        catch (e:Exception) { if (e is CancellationException) throw e }
+        finally { withContext(NonCancellable) { SessionManager.clear(); switch(null) } }
+    }
+    fun refresh() {
+        if (user == null || syncing) return
+        syncing = true
+        problem = null
+        job = viewModelScope.launch {
             try {
-                val result = withContext(Dispatchers.IO) {
-                    val part = MultipartBody.Part.createFormData(
-                        "audio", file.name,
-                        file.asRequestBody("audio/mp4".toMediaTypeOrNull())
-                    )
-                    val phoneme = lesson.phoneme.toRequestBody("text/plain".toMediaTypeOrNull())
-                    val lid = lesson.id.toString().toRequestBody("text/plain".toMediaTypeOrNull())
-                    Api.service.evaluateSpeech(part, phoneme, lid)
-                }
-                val accuracy = (result.accuracy ?: 0.0)
-                if (result.scorable != true || result.evaluationReceipt.isNullOrBlank()) {
-                    onError(result.feedback?.takeIf { it.isNotBlank() }
-                        ?: "This recording could not be scored. Please retry.")
-                    return@launch
-                }
-                val saved = try {
-                    Api.service.saveProgress(
-                        SaveProgressRequest(
-                            evaluationReceipt = result.evaluationReceipt,
-                            lessonId = lesson.id,
-                            phoneme = lesson.phoneme,
-                            lessonType = lesson.type,
-                            accuracy = accuracy,
-                            phonemeMatch = result.phonemeMatch ?: false,
-                            mfccScore = result.mfccScore ?: 0.0,
-                            feedback = result.feedback ?: "",
-                            durationMs = durationMs,
-                        )
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    onError("Analysis completed, but progress could not be saved. Check your connection.")
-                    return@launch
-                }
-                onResult(result, saved.starsEarned ?: result.starsEarned ?: starsFor(accuracy))
-                viewModelScope.launch { refreshStats() }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                onError(
-                    if ((e.message ?: "").contains("connect", true))
-                        "Can't reach the server. Is the backend running?"
-                    else "Could not evaluate audio. Try again."
-                )
-            } finally {
-                file.delete()
-            }
+                val remote = Api.service.me()
+                require(remote.email == user?.email)
+                SessionManager.save(requireNotNull(SessionManager.token),remote)
+                user = remote
+                summary = Api.service.progressSummary("me")
+                val course = Api.service.lessons()
+                require(course.isNotEmpty() && course.all { l -> bundled.any { it.id == l.id && it.phoneme == l.phoneme } })
+                lessons = course
+                recommendation = Api.service.weekly().recommendation
+            } catch(e:Exception) {
+                if(e is CancellationException) throw e
+                if(e is HttpException && e.code()==401) {
+                    SessionManager.clear()
+                    job = null
+                    switch(null)
+                    expired = true
+                } else problem = e.explain()
+            } finally { syncing = false }
         }
     }
-
-    private suspend fun refreshStats() {
-        try {
-            val latest = Api.service.progressSummary("me")
-            _summary.value = latest
-            _stats.value = _stats.value.copy(
-                stars = latest.totalStars ?: 0,
-                sessions = latest.totalSessions ?: 0,
-                completedLessons = latest.completedLessons ?: 0,
-            )
-        } catch (_: Exception) {
-        }
+    suspend fun edit(name:String, child:String, age:Int) {
+        job?.cancelAndJoin()
+        val account = Api.service.personal(mapOf("full_name" to name))
+        user = account
+        val saved = Api.service.child(ChildEdit(child,age))
+        SessionManager.save(requireNotNull(SessionManager.token), saved)
+        user = saved
+        refresh()
     }
-
+    suspend fun evaluate(file:File, l:Lesson): SpeechResult {
+        check(user != null && file.length()>0)
+        val type = "text/plain".toMediaType()
+        return Api.service.evaluateSpeech(MultipartBody.Part.createFormData("audio","practice.m4a",
+            file.asRequestBody("audio/mp4".toMediaType())),l.phoneme.toRequestBody(type),l.id.toString().toRequestBody(type))
+    }
+    suspend fun save(result:SpeechResult,l:Lesson) {
+        require(result.verified())
+        val saved = Api.service.saveProgress(SaveProgressRequest(result.evaluationReceipt,l.id,l.phoneme,l.type,
+            result.accuracy!!, result.phonemeMatch==true,result.mfccScore ?: 0.0,result.feedback.orEmpty(),0))
+        check(saved.accuracy != null && saved.accuracy in 0.0..100.0)
+        finish("Speech · "+l.symbol)
+        refresh()
+    }
     companion object {
-        fun starsFor(accuracy: Double): Int = when {
-            accuracy >= 90 -> 3
-            accuracy >= 70 -> 2
-            accuracy >= 50 -> 1
-            else -> 0
-        }
+        fun starsFor(accuracy:Double) = when { accuracy>=90 -> 3; accuracy>=70 -> 2; accuracy>=50 -> 1; else -> 0 }
     }
 }

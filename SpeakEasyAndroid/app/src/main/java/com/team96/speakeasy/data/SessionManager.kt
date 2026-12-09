@@ -1,63 +1,45 @@
 package com.team96.speakeasy.data
 
 import android.content.Context
-import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
 
-private val Context.dataStore by preferencesDataStore(name = "speakeasy_session")
+private val Context.store by preferencesDataStore(name = "speakeasy_session")
 
-/**
- * Holds the JWT in memory (for the OkHttp interceptor) and persists only its
- * Keystore-encrypted representation to DataStore.
- */
 object SessionManager {
     @Volatile var token: String? = null
         private set
-    @Volatile var childName: String? = null
-    @Volatile var fullName: String? = null
-    @Volatile var email: String? = null
+    private lateinit var app: Context
+    fun init(context: Context) { app = context.applicationContext }
+    private val jwt = stringPreferencesKey("token")
+    private val person = stringPreferencesKey("profile")
+    private val adapter by lazy { Api.moshi.adapter(User::class.java) }
 
-    private val TOKEN_KEY = stringPreferencesKey("token")
-    private val CHILD_KEY = stringPreferencesKey("child")
-    private val NAME_KEY = stringPreferencesKey("name")
-    private val EMAIL_KEY = stringPreferencesKey("email")
-
-    private lateinit var appContext: Context
-
-    fun init(context: Context) {
-        appContext = context.applicationContext
-        runBlocking {
-            val prefs = appContext.dataStore.data.first()
-            token = prefs[TOKEN_KEY]?.let { encrypted -> runCatching { TokenCipher.decrypt(encrypted) }.getOrNull() }
-            childName = prefs[CHILD_KEY]
-            fullName = prefs[NAME_KEY]
-            email = prefs[EMAIL_KEY]
-        }
+    suspend fun restore(): User? = withContext(Dispatchers.IO) {
+        app.cacheDir.listFiles()?.filter { it.name.startsWith("speech_") }?.forEach { it.delete() }
+        val p = app.store.data.first()
+        if (p[jwt] == null) return@withContext null
+        try {
+            val t = TokenCipher.decrypt(requireNotNull(p[jwt]))
+            val u = requireNotNull(adapter.fromJson(TokenCipher.decrypt(requireNotNull(p[person]))))
+            require(!u.email.isNullOrBlank() && t.isNotBlank())
+            token = t
+            u
+        } catch (e: Exception) { clear(); null }
     }
-
-    suspend fun save(token: String, user: User?) {
-        this.token = token
-        this.childName = user?.childName
-        this.fullName = user?.fullName
-        this.email = user?.email
-        appContext.dataStore.edit { prefs ->
-            prefs[TOKEN_KEY] = TokenCipher.encrypt(token)
-            user?.childName?.let { prefs[CHILD_KEY] = it }
-            user?.fullName?.let { prefs[NAME_KEY] = it }
-            user?.email?.let { prefs[EMAIL_KEY] = it }
+    suspend fun save(t: String, user: User) = withContext(Dispatchers.IO) {
+        require(t.isNotBlank() && !user.email.isNullOrBlank())
+        app.store.edit {
+            it.clear()
+            it[jwt] = TokenCipher.encrypt(t)
+            it[person] = TokenCipher.encrypt(adapter.toJson(user))
         }
+        token = t
     }
-
     suspend fun clear() {
         token = null
-        childName = null
-        fullName = null
-        email = null
-        appContext.dataStore.edit { it.clear() }
+        app.store.edit { it.clear() }
     }
-
-    val isLoggedIn: Boolean get() = !token.isNullOrBlank()
 }

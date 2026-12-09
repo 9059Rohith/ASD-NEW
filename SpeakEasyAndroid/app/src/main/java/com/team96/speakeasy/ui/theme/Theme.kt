@@ -6,7 +6,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 
 private val SpeakEasyColors = lightColorScheme(
-    primary = Purple,
+    primary = androidx.compose.ui.graphics.Color(0xFF14634F),
     onPrimary = CloudWhite,
     secondary = Pink,
     onSecondary = CloudWhite,
@@ -21,7 +21,6 @@ private val SpeakEasyColors = lightColorScheme(
 
 @Composable
 fun SpeakEasyTheme(
-    darkTheme: Boolean = false,
     content: @Composable () -> Unit
 ) {
     MaterialTheme(

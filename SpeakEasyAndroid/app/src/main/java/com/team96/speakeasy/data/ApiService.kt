@@ -10,6 +10,18 @@ import retrofit2.http.Part
 import retrofit2.http.Path
 
 interface ApiService {
+    @retrofit2.http.PATCH("api/profile/personal")
+    suspend fun personal(@Body body: Map<String,String>): User
+    @retrofit2.http.PATCH("api/profile/child")
+    suspend fun child(@Body body: ChildEdit): User
+    @GET("api/parent/weekly")
+    suspend fun weekly(): Weekly
+    @POST("api/auth/forgot-password")
+    suspend fun forgot(@Body body: Map<String,String>): Message
+    @POST("api/auth/reset-password")
+    suspend fun reset(@Body body: Map<String,String>): Message
+    @POST("api/auth/logout")
+    suspend fun logout(): retrofit2.Response<Unit>
 
     @POST("api/auth/register")
     suspend fun register(@Body body: RegisterRequest): AuthResponse
@@ -17,7 +29,7 @@ interface ApiService {
     @POST("api/auth/login")
     suspend fun login(@Body body: LoginRequest): AuthResponse
 
-    @GET("api/auth/me")
+    @GET("api/profile")
     suspend fun me(): User
 
     @GET("api/therapy/lessons")

@@ -1,112 +1,35 @@
 package com.team96.speakeasy.viewmodel
 
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
-import com.team96.speakeasy.data.Api
-import com.team96.speakeasy.data.LoginRequest
-import com.team96.speakeasy.data.RegisterRequest
-import com.team96.speakeasy.data.SessionManager
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
+import com.team96.speakeasy.data.*
+import retrofit2.HttpException
+import java.io.IOException
 
-data class AuthUiState(
-    val loading: Boolean = false,
-    val error: String? = null,
-    val loggedIn: Boolean = SessionManager.isLoggedIn,
-)
-
-class AuthViewModel : ViewModel() {
-
-    private val _state = MutableStateFlow(AuthUiState())
-    val state: StateFlow<AuthUiState> = _state
-
-    fun login(email: String, password: String) {
-        if (email.isBlank() || password.isBlank()) {
-            _state.value = _state.value.copy(error = "Please fill in both fields")
-            return
-        }
-        _state.value = _state.value.copy(loading = true, error = null)
-        viewModelScope.launch {
-            try {
-                val res = Api.service.login(LoginRequest(email.trim(), password))
-                SessionManager.save(res.accessToken, res.user)
-                _state.value = AuthUiState(loggedIn = true)
-            } catch (e: Exception) {
-                _state.value = _state.value.copy(loading = false, error = friendly(e))
-            }
-        }
+fun Throwable.explain(): String = when(this) {
+    is HttpException -> when(code()) {
+        401 -> "Check your email and password or sign in again."
+        403 -> "Access denied. Check the account you are using."
+        409 -> "This email is already registered. Try signing in."
+        413,415 -> "Try a shorter recording in a quiet room."
+        422,400 -> "Check the details and try again. A recovery code expires after ten minutes."
+        429 -> "Please wait a minute before trying again."
+        else -> "The service is unavailable. Try again later."
     }
+    is IOException -> "We couldn’t connect. Check your network and retry."
+    else -> "We couldn’t confirm the result. Please try again."
+}
 
-    fun register(
-        email: String,
-        password: String,
-        confirm: String,
-        fullName: String,
-        childName: String,
-        childAge: Int,
-        language: String,
-    ) {
-        when {
-            listOf(email, password, fullName, childName).any { it.isBlank() } ->
-                _state.value = _state.value.copy(error = "Please fill in all fields")
-            password.length < 8 ->
-                _state.value = _state.value.copy(error = "Password must be at least 8 characters")
-            password != confirm ->
-                _state.value = _state.value.copy(error = "Passwords do not match")
-            childAge !in 4..12 ->
-                _state.value = _state.value.copy(error = "Child age must be between 4 and 12")
-            else -> {
-                _state.value = _state.value.copy(loading = true, error = null)
-                viewModelScope.launch {
-                    try {
-                        val res = Api.service.register(
-                            RegisterRequest(
-                                email = email.trim(),
-                                password = password,
-                                confirmPassword = confirm,
-                                fullName = fullName.trim(),
-                                childName = childName.trim(),
-                                childAge = childAge,
-                                language = language,
-                            )
-                        )
-                        SessionManager.save(res.accessToken, res.user)
-                        _state.value = AuthUiState(loggedIn = true)
-                    } catch (e: Exception) {
-                        _state.value = _state.value.copy(loading = false, error = friendly(e))
-                    }
-                }
-            }
-        }
-    }
+fun strong(s: String) = s == s.trim() && s.length >= 10 && s.toByteArray().size <= 72 &&
+    s.any(Char::isUpperCase) && s.any(Char::isLowerCase) && s.any(Char::isDigit) && s.any { !it.isLetterOrDigit() }
 
-    fun clearError() {
-        _state.value = _state.value.copy(error = null)
-    }
+fun SpeechResult.verified() = scorable == true && accuracy != null && accuracy in 0.0..100.0 &&
+    error.isNullOrBlank() && !evaluationReceipt.isNullOrBlank()
 
-    fun logout(onDone: () -> Unit) {
-        viewModelScope.launch {
-            try {
-                Api.service // best effort; backend logout clears cookie only
-            } catch (_: Exception) {
-            }
-            SessionManager.clear()
-            _state.value = AuthUiState(loggedIn = false)
-            onDone()
-        }
-    }
-
-    private fun friendly(e: Exception): String {
-        val msg = e.message ?: ""
-        return when {
-            msg.contains("Unable to resolve host", true) ||
-                msg.contains("Failed to connect", true) ||
-                msg.contains("timeout", true) ->
-                "Can't reach the server. Make sure the backend is running on port 8000."
-            msg.contains("400") -> "Email already registered or invalid details."
-            msg.contains("401") -> "Invalid email or password."
-            else -> "Something went wrong. Please try again."
-        }
+class AuthViewModel : androidx.lifecycle.ViewModel() {
+    suspend fun enter(registration: RegisterRequest?, email: String, password: String): User {
+        val response = if (registration == null) Api.service.login(LoginRequest(email, password))
+                       else Api.service.register(registration)
+        val user = requireNotNull(response.user)
+        SessionManager.save(response.accessToken, user)
+        return user
     }
 }

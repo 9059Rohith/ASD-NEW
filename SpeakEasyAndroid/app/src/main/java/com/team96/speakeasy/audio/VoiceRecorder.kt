@@ -37,7 +37,6 @@ class VoiceRecorder(private val context: Context) {
             recorder = rec
             true
         } catch (e: Exception) {
-            e.printStackTrace()
             cancel()
             false
         }
