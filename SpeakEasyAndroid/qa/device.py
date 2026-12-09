@@ -19,7 +19,10 @@ def snap(name):
 def nodes():
     for _ in range(4):
         try:
-            sh("uiautomator","dump","/sdcard/garden.xml")
+            result=sh("uiautomator","dump","/sdcard/garden.xml")
+            if "dumped to" not in result.lower():
+                time.sleep(.75)
+                continue
             return [n.attrib for n in ET.fromstring(adb("exec-out","cat","/sdcard/garden.xml")).iter("node")]
         except (ET.ParseError,sp.CalledProcessError):time.sleep(1)
     raise RuntimeError("No UI tree")
