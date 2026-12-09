@@ -47,6 +47,7 @@ def serialize(doc: Any) -> Any:
     if "_id" in out:
         out["id"] = out["_id"]
     out.pop("password_hash", None)
+    out.pop("password_changed_ms", None)
     out.pop("otp_hash", None)
     return out
 

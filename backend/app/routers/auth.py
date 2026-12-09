@@ -1,7 +1,8 @@
 """Authentication router."""
 from fastapi import APIRouter, HTTPException, status, Response, Depends
 from datetime import datetime, timedelta
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+import time
 import bcrypt
 from pymongo.errors import AutoReconnect, DuplicateKeyError, NetworkTimeout, PyMongoError, ServerSelectionTimeoutError
 from ..models.user import UserCreate, UserResponse, LoginRequest
@@ -21,7 +22,14 @@ register_rate_limit = RateLimiter(times=5, seconds=60)
 
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(..., min_length=1)
-    new_password: str = Field(..., min_length=6)
+    new_password: str = Field(..., min_length=10, max_length=72)
+
+    @field_validator("new_password")
+    @classmethod
+    def strong(cls, value: str):
+        if value != value.strip():
+            raise ValueError("Remove surrounding spaces")
+        return UserCreate.validate_password_strength(value)
 
 
 def hash_password(password: str) -> str:
@@ -31,7 +39,7 @@ def hash_password(password: str) -> str:
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verify password against hash."""
-    return bcrypt.checkpw(plain_password.encode('utf-8'), hashed_password.encode('utf-8'))
+    return len(plain_password.encode()) <= 72 and bcrypt.checkpw(plain_password.encode(), hashed_password.encode())
 
 
 @router.post("/register", status_code=status.HTTP_201_CREATED,
@@ -265,7 +273,7 @@ async def change_password(
 
     await db.users.update_one(
         {"_id": user["_id"]},
-        {"$set": {"password_hash": hash_password(data.new_password)}}
+        {"$set": {"password_hash": hash_password(data.new_password), "password_changed_ms": time.time_ns() // 1_000_000}}
     )
 
     return {"message": "Password changed successfully"}

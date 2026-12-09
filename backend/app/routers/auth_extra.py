@@ -2,6 +2,13 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from pydantic import BaseModel, EmailStr, Field
 from datetime import timedelta
+import time
+import asyncio
+import smtplib
+import ssl
+from email.message import EmailMessage
+from pydantic import field_validator
+from ..models.user import UserCreate
 import bcrypt
 import secrets
 from ..database import get_database
@@ -21,13 +28,38 @@ class ForgotPasswordRequest(BaseModel):
 
 class VerifyOtpRequest(BaseModel):
     email: EmailStr
-    otp: str
+    otp: str = Field(pattern=r"^[0-9]{6}$")
 
 
 class ResetPasswordRequest(BaseModel):
     email: EmailStr
-    otp: str
-    new_password: str = Field(min_length=10)
+    otp: str = Field(pattern=r"^[0-9]{6}$")
+    new_password: str = Field(min_length=10, max_length=72)
+
+    @field_validator("new_password")
+    @classmethod
+    def strong(cls, value: str):
+        if len(value.encode()) > 72 or value != value.strip():
+            raise ValueError("Invalid password length or surrounding whitespace")
+        return UserCreate.validate_password_strength(value)
+
+
+def _deliver(email: str, otp: str):
+    msg = EmailMessage()
+    msg["From"] = settings.SMTP_FROM
+    msg["To"] = email
+    msg["Subject"] = "VaakMitra password reset"
+    msg.set_content(f"Your code is {otp}. It expires in 10 minutes. Never share this code.")
+    tls = ssl.create_default_context()
+    implicit = settings.SMTP_PORT == 465
+    client = smtplib.SMTP_SSL if implicit else smtplib.SMTP
+    with client(settings.SMTP_HOST, settings.SMTP_PORT, timeout=12,
+                **({"context": tls} if implicit else {})) as smtp:
+        if not implicit:
+            smtp.starttls(context=tls)
+        if settings.SMTP_USERNAME:
+            smtp.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
+        smtp.send_message(msg)
 
 
 def _hash(value: str) -> str:
@@ -45,43 +77,55 @@ def _check(value: str, hashed: str) -> bool:
 async def forgot_password(payload: ForgotPasswordRequest):
     """Issue a 6-digit OTP for password reset (valid 10 minutes)."""
     db = get_database()
-    user = await db.users.find_one({"email": payload.email})
+    if not settings.EXPOSE_DEV_CODES and not (settings.SMTP_HOST and settings.SMTP_FROM):
+        raise HTTPException(503, "Recovery email is unavailable")
+    user = await db.users.find_one({"email": payload.email.lower()})
     # Always respond success to avoid leaking which emails exist.
     if not user:
         return {"message": "If that email exists, an OTP has been sent."}
     otp = f"{secrets.randbelow(900000) + 100000}"
-    await db.password_resets.delete_many({"email": payload.email})
-    await db.password_resets.insert_one({
-        "email": payload.email, "otp_hash": _hash(otp),
+    await db.password_resets.delete_many({"email": payload.email.lower()})
+    issued = await db.password_resets.insert_one({
+        "email": payload.email.lower(), "user_id": user["_id"], "otp_hash": await asyncio.to_thread(_hash, otp),
         "expires_at": now() + timedelta(minutes=10), "used": False, "created_at": now(),
     })
-    # A mail provider can be added without changing the public response. Never
-    # expose the code on a production deployment.
+    if not settings.EXPOSE_DEV_CODES:
+        try:
+            await asyncio.to_thread(_deliver, payload.email.lower(), otp)
+        except (OSError, smtplib.SMTPException):
+            await db.password_resets.delete_one({"_id": issued.inserted_id})
+            raise HTTPException(503, "Recovery email is unavailable") from None
     result = {"message": "If that email exists, an OTP has been sent."}
     if settings.EXPOSE_DEV_CODES:
         result["dev_otp"] = otp
     return result
 
 
-@router.post("/verify-otp")
+@router.post("/verify-otp", dependencies=[Depends(otp_rate_limit)])
 async def verify_otp(payload: VerifyOtpRequest):
     """Verify an OTP without consuming it (used by the verify screen)."""
     db = get_database()
-    rec = await db.password_resets.find_one({"email": payload.email, "used": False})
-    if not rec or rec["expires_at"] < now() or not _check(payload.otp, rec["otp_hash"]):
+    rec = await db.password_resets.find_one({"email": payload.email.lower(), "used": False})
+    if not rec or "user_id" not in rec or rec["expires_at"] < now() or not await asyncio.to_thread(_check, payload.otp, rec["otp_hash"]):
         raise HTTPException(status_code=400, detail="Invalid or expired OTP")
     return {"message": "OTP verified", "valid": True}
 
 
-@router.post("/reset-password")
+@router.post("/reset-password", dependencies=[Depends(otp_rate_limit)])
 async def reset_password(payload: ResetPasswordRequest):
     """Consume the OTP and set a new password."""
     db = get_database()
-    rec = await db.password_resets.find_one({"email": payload.email, "used": False})
-    if not rec or rec["expires_at"] < now() or not _check(payload.otp, rec["otp_hash"]):
+    rec = await db.password_resets.find_one({"email": payload.email.lower(), "used": False})
+    if not rec or "user_id" not in rec or rec["expires_at"] < now() or not await asyncio.to_thread(_check, payload.otp, rec["otp_hash"]):
         raise HTTPException(status_code=400, detail="Invalid or expired OTP")
-    await db.users.update_one({"email": payload.email}, {"$set": {"password_hash": _hash(payload.new_password)}})
-    await db.password_resets.update_one({"_id": rec["_id"]}, {"$set": {"used": True, "used_at": now()}})
+    taken = await db.password_resets.find_one_and_update(
+        {"_id": rec["_id"], "used": False, "expires_at": {"$gt": now()}},
+        {"$set": {"used": True, "used_at": now()}})
+    if not taken:
+        raise HTTPException(400, "Invalid or expired OTP")
+    password_hash = await asyncio.to_thread(_hash, payload.new_password)
+    await db.users.update_one({"_id": rec["user_id"], "email": payload.email.lower()},
+                              {"$set": {"password_hash": password_hash, "password_changed_ms": time.time_ns() // 1_000_000}})
     return {"message": "Password reset successful"}
 
 

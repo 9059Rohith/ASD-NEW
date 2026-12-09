@@ -22,7 +22,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     else:
         expire = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     
-    to_encode.update({"exp": expire})
+    to_encode.update({"exp": expire, "issued_ms": int(datetime.now(timezone.utc).timestamp() * 1000)})
     encoded_jwt = jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
     return encoded_jwt
 
@@ -38,7 +38,7 @@ def decode_token(token: str) -> TokenData:
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Could not validate credentials"
             )
-        return TokenData(email=email, role=role)
+        return TokenData(email=email, role=role, issued_ms=payload.get("issued_ms", 0))
     except InvalidTokenError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -73,6 +73,8 @@ async def get_current_user(
             detail="User not found"
         )
     
+    if token_data.issued_ms < user.get("password_changed_ms", 0):
+        raise HTTPException(status_code=401, detail="Please sign in again")
     return user
 
 

@@ -43,6 +43,8 @@ class UserCreate(UserBase):
     @field_validator("password")
     @classmethod
     def validate_password_strength(cls, value: str) -> str:
+        if len(value.encode()) > 72:
+            raise ValueError("Password exceeds the bcrypt byte limit")
         if not any(char.isupper() for char in value):
             raise ValueError("Password must contain an uppercase letter")
         if not any(char.islower() for char in value):
@@ -95,3 +97,4 @@ class TokenData(BaseModel):
     """Token data schema."""
     email: Optional[str] = None
     role: Optional[str] = None
+    issued_ms: int = 0
